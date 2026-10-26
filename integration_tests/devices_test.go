@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,8 @@ var _ = Describe("Devices", func() {
 	var httpSensorMockServer *httptest.Server
 	var grpcMockServer *grpc.Server
 	var notificationPreferenceBody string
+	var alarmDeleteCount atomic.Int32
+	var alarmDeleteShouldFail atomic.Bool
 	var onlineDeleteCalled atomic.Bool
 	var sensorDeleteCalled atomic.Bool
 	var controllerDeleteCalled atomic.Bool
@@ -183,6 +186,12 @@ var _ = Describe("Devices", func() {
 		err := os.Setenv("GRPC_URL", grpcListener.Addr().String())
 		Expect(err).ShouldNot(HaveOccurred())
 
+		httpListener, errHTTP := net.Listen("tcp", "127.0.0.1:0")
+		Expect(errHTTP).ShouldNot(HaveOccurred())
+		sensorHTTPListener, errSensorHTTP := net.Listen("tcp", "127.0.0.1:0")
+		Expect(errSensorHTTP).ShouldNot(HaveOccurred())
+		GinkgoT().Setenv("HTTP_ALARM_PORT", strconv.Itoa(httpListener.Addr().(*net.TCPAddr).Port))
+		GinkgoT().Setenv("HTTP_SENSOR_PORT", strconv.Itoa(sensorHTTPListener.Addr().(*net.TCPAddr).Port))
 		logger, router, client = initialization.MustStart()
 		ctx = context.Background()
 		defer logger.Sync()
@@ -193,6 +202,8 @@ var _ = Describe("Devices", func() {
 
 		err = os.Setenv("LIMIT_TO_USER_EMAILS", "test@test.com")
 		Expect(err).ShouldNot(HaveOccurred())
+		alarmDeleteCount.Store(0)
+		alarmDeleteShouldFail.Store(false)
 		onlineDeleteCalled.Store(false)
 		sensorDeleteCalled.Store(false)
 		controllerDeleteCalled.Store(false)
@@ -214,6 +225,22 @@ var _ = Describe("Devices", func() {
 
 		// --------- start an online HTTP server ---------
 		onlineMux := http.NewServeMux()
+		for _, device := range []models.Device{deviceController, deviceSensor, deviceOnlineSensor} {
+			for _, feature := range device.Features {
+				onlineMux.HandleFunc("/alarms/"+device.UUID+"/features/"+feature.UUID, func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodDelete {
+						w.WriteHeader(http.StatusMethodNotAllowed)
+						return
+					}
+					alarmDeleteCount.Add(1)
+					if alarmDeleteShouldFail.Load() {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				})
+			}
+		}
 		onlineMux.HandleFunc(
 			"/online/"+deviceOnlineSensor.UUID+"/features/"+deviceOnlineSensor.Features[0].UUID,
 			deleteOnlineSensorOnlineHandler,
@@ -222,7 +249,6 @@ var _ = Describe("Devices", func() {
 			"/alarms/"+deviceOnlineSensor.UUID+"/features/"+deviceOnlineSensor.Features[0].UUID+"/notifications",
 			updateOnlineFeatureNotificationHandler,
 		)
-		httpListener, errHTTP := net.Listen("tcp", "localhost:8089")
 		logger.Infof("online_test - HTTP client listening at %s", httpListener.Addr().String())
 		Expect(errHTTP).ShouldNot(HaveOccurred())
 		httpOnlineMockServer = httptest.NewUnstartedServer(onlineMux)
@@ -236,11 +262,11 @@ var _ = Describe("Devices", func() {
 
 		// --------- start a sensor HTTP server ---------
 		sensorMux := http.NewServeMux()
-		sensorMux.HandleFunc(
-			"/sensors/"+deviceOnlineSensor.UUID+"/features/"+deviceOnlineSensor.Features[0].UUID,
-			deleteOnlineSensorSensorHandler,
-		)
-		sensorHTTPListener, errHTTP := net.Listen("tcp", "localhost:8000")
+		for _, device := range []models.Device{deviceSensor, deviceOnlineSensor} {
+			for _, feature := range device.Features {
+				sensorMux.HandleFunc("/sensors/"+device.UUID+"/features/"+feature.UUID, deleteOnlineSensorSensorHandler)
+			}
+		}
 		logger.Infof("sensor_test - HTTP client listening at %s", sensorHTTPListener.Addr().String())
 		Expect(errHTTP).ShouldNot(HaveOccurred())
 		httpSensorMockServer = httptest.NewUnstartedServer(sensorMux)
@@ -353,6 +379,7 @@ var _ = Describe("Devices", func() {
 				Expect(err).ShouldNot(HaveOccurred())
 				Expect(devices).To(HaveLen(1))
 				Expect(controllerDeleteCalled.Load()).To(BeTrue())
+				Expect(alarmDeleteCount.Load()).To(Equal(int32(len(deviceController.Features))))
 				Expect(sensorDeleteCalled.Load()).To(BeFalse())
 				Expect(onlineDeleteCalled.Load()).To(BeFalse())
 			})
@@ -382,6 +409,20 @@ var _ = Describe("Devices", func() {
 				Expect(devices).To(HaveLen(2))
 				Expect(controllerDeleteCalled.Load()).To(BeTrue())
 			})
+		})
+
+		It("should clean alarms for every feature of a multi-feature sensor", func() {
+			Expect(testuutils.InsertOne(ctx, collDevices, deviceSensor)).To(Succeed())
+			jwtToken, cookieSession := testuutils.GetJwt(router)
+			profile := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+			Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profile.ID, deviceSensor.ID)).To(Succeed())
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodDelete, "/api/devices/"+deviceSensor.ID.Hex(), nil)
+			req.Header.Add("Cookie", cookieSession)
+			req.Header.Add("Authorization", "Bearer "+jwtToken)
+			router.ServeHTTP(recorder, req)
+			Expect(recorder.Code).To(Equal(http.StatusOK))
+			Expect(alarmDeleteCount.Load()).To(Equal(int32(len(deviceSensor.Features))))
 		})
 
 		When("profile owns a online sensor", func() {
@@ -415,6 +456,7 @@ var _ = Describe("Devices", func() {
 				Expect(devices).To(HaveLen(1))
 				Expect(sensorDeleteCalled.Load()).To(BeTrue())
 				Expect(onlineDeleteCalled.Load()).To(BeTrue())
+				Expect(alarmDeleteCount.Load()).To(Equal(int32(len(deviceOnlineSensor.Features))))
 				Expect(controllerDeleteCalled.Load()).To(BeFalse())
 			})
 
@@ -443,6 +485,39 @@ var _ = Describe("Devices", func() {
 				Expect(devices).To(HaveLen(2))
 				Expect(sensorDeleteCalled.Load()).To(BeTrue())
 				Expect(onlineDeleteCalled.Load()).To(BeFalse())
+			})
+
+			It("should keep device references on alarm cleanup failure and succeed on retry", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+				profile := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+				Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profile.ID, deviceOnlineSensor.ID)).To(Succeed())
+				Expect(testuutils.AssignHomeToProfile(ctx, collProfiles, profile.ID, home.ID)).To(Succeed())
+				Expect(testuutils.AssignDeviceToHomeAndRoom(ctx, collHomes, home.ID, home.Rooms[0].ID, deviceOnlineSensor.ID)).To(Succeed())
+				alarmDeleteShouldFail.Store(true)
+				for _, expected := range []int{http.StatusInternalServerError, http.StatusOK} {
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodDelete, "/api/devices/"+deviceOnlineSensor.ID.Hex(), nil)
+					req.Header.Add("Cookie", cookieSession)
+					req.Header.Add("Authorization", "Bearer "+jwtToken)
+					router.ServeHTTP(recorder, req)
+					Expect(recorder.Code).To(Equal(expected))
+					if expected == http.StatusInternalServerError {
+						Expect(recorder.Body.String()).To(Equal(`{"error":"cannot cleanup device state"}`))
+						Expect(onlineDeleteCalled.Load()).To(BeFalse())
+						var storedProfile models.Profile
+						Expect(collProfiles.FindOne(ctx, bson.M{"_id": profile.ID}).Decode(&storedProfile)).To(Succeed())
+						Expect(storedProfile.Devices).To(ContainElement(deviceOnlineSensor.ID))
+						var storedHome models.Home
+						Expect(collHomes.FindOne(ctx, bson.M{"_id": home.ID}).Decode(&storedHome)).To(Succeed())
+						Expect(storedHome.Rooms[0].Devices).To(ContainElement(deviceOnlineSensor.ID))
+						Expect(collDevices.FindOne(ctx, bson.M{"_id": deviceOnlineSensor.ID}).Err()).To(Succeed())
+					} else {
+						Expect(collDevices.FindOne(ctx, bson.M{"_id": deviceOnlineSensor.ID}).Err()).To(Equal(mongo.ErrNoDocuments))
+						Expect(onlineDeleteCalled.Load()).To(BeTrue())
+					}
+					alarmDeleteShouldFail.Store(false)
+				}
+				Expect(alarmDeleteCount.Load()).To(Equal(int32(2)))
 			})
 
 			It("should fail and keep the device when online cleanup fails", func() {

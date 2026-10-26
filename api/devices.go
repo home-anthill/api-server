@@ -252,6 +252,9 @@ func (d *Devices) deleteRemoteDeviceState(ctx context.Context, device models.Dev
 				return err
 			}
 		}
+		if err := d.deleteAlarmFeature(device, feature); err != nil {
+			return err
+		}
 	}
 
 	if onlineFeature := utils.GetOnlineFeature(device.Features); onlineFeature != nil {
@@ -666,6 +669,36 @@ func (d *Devices) deleteOnlineFeature(device models.Device, feature models.Featu
 		return fmt.Errorf("delete online feature %s from device %s: %w", feature.UUID, device.UUID, err)
 	}
 	d.logger.Debugf("REST - DELETE - DeleteDevices - online delete result = %#v", result)
+	return nil
+}
+
+func (d *Devices) deleteAlarmFeature(device models.Device, feature models.Feature) error {
+	d.logger.Debug("REST - DELETE - DeleteDevices - removing feature alarms from alarm-api service")
+	if !utils.IsValidUUID(device.UUID) || !utils.IsValidUUID(feature.UUID) {
+		return fmt.Errorf(
+			"REST - DELETE - DeleteDevices - invalid UUID format: device=%s, feature=%s",
+			device.UUID,
+			feature.UUID,
+		)
+	}
+
+	alarmsURL := d.alarmsByUUIDURL +
+		url.PathEscape(device.UUID) +
+		"/features/" +
+		url.PathEscape(feature.UUID)
+	_, result, err := utils.Delete(alarmsURL)
+	if err != nil {
+		d.logger.Errorf("REST - DELETE - DeleteDevices - cannot delete alarms from remote service = %#v", err)
+		if re, ok := err.(*customerrors.ErrorWrapper); ok {
+			d.logger.Errorf(
+				"REST - DELETE - DeleteDevices - cannot delete alarms with status = %d, message = %s\n",
+				re.Code,
+				re.Message,
+			)
+		}
+		return fmt.Errorf("delete alarms feature %s from device %s: %w", feature.UUID, device.UUID, err)
+	}
+	d.logger.Debugf("REST - DELETE - DeleteDevices - alarm delete result = %#v", result)
 	return nil
 }
 

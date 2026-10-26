@@ -120,6 +120,7 @@ var _ = Describe("DevicesValues", func() {
 			UUID:   controllerAcFeatureUUID,
 			Type:   "controller",
 			Name:   "ac-beko",
+			Spec:   models.Spec{Format: models.Float, Min: new(0.0), Max: new(100.0), Step: new(0.01)},
 			Enable: true,
 			Order:  1,
 			Unit:   "-",
@@ -415,6 +416,7 @@ var _ = Describe("DevicesValues", func() {
 		})
 
 		When("profile owns a controller device", func() {
+
 			It("should get device value of a specific feature", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
@@ -652,6 +654,18 @@ var _ = Describe("DevicesValues", func() {
 		})
 
 		When("profile owns a controller device", func() {
+			It("rejects values outside the stored feature spec", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+				Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)).To(Succeed())
+				body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q,"value":101}]`, deviceController.Features[0].UUID, deviceController.Features[0].Name)
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body))
+				request.Header.Set("Cookie", cookieSession)
+				request.Header.Set("Authorization", "Bearer "+jwtToken)
+				router.ServeHTTP(recorder, request)
+				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+			})
 			It("should set a new value of a feature of that device", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)

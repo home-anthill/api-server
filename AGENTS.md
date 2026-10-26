@@ -69,7 +69,7 @@ public/                    # SPA static assets (served in non-prod environments)
 - **PKCE**: Web login uses a server-generated GitHub PKCE verifier/challenge. Mobile login uses that same server-generated GitHub PKCE pair plus an app-generated PKCE challenge that binds the later app-code exchange to the app instance that started login.
 - **Internal HTTP calls**: Use the shared helpers in `utils/http.go` for calls to register/alarm-api services. They apply a bounded timeout, return non-2xx responses as errors, and centralize response-body handling.
 - **Internal service URLs**: Device UUIDs, feature UUIDs, and feature names must be escaped with `url.PathEscape` before being appended as path segments for register/alarm-api service URLs.
-- **Device deletion cleanup**: `DELETE /api/devices/:id` must clean downstream state before removing api-server's own device/profile/home references: sensor features in `register`, controller features in `api-devices`, and online state in `alarm-api`/Redis. There is no true distributed transaction across MongoDB, HTTP, gRPC, and Redis. If downstream cleanup succeeds but the final api-server MongoDB transaction fails, the API returns an error and the client can retry; downstream deletes are idempotent, so retrying is safe.
+- **Device deletion cleanup**: `DELETE /api/devices/:id` must clean downstream state before removing api-server's own device/profile/home references: sensor features in `register`, controller features in `api-devices`, and online state plus every feature’s alarm preferences/pending events in `alarm-api`/Redis. There is no true distributed transaction across MongoDB, HTTP, gRPC, and Redis. If downstream cleanup succeeds but the final api-server MongoDB transaction fails, the API returns an error and the client can retry; downstream deletes are idempotent, so retrying is safe.
 - **Device value authorization**: `POST /api/devices/:id/values` validates each requested feature against the owned device's enabled controller features before forwarding to gRPC. Do not trust caller-provided feature UUID/name/type alone.
 - **Notification device enrichment authorization**: `GET /api/notifications` proxies notification history from the `alarm-api` service, then replaces each notification's `devices` entries with full device documents from api-server's MongoDB `devices` collection. The lookup must filter by both the UUIDs returned by `alarm-api` and the authenticated profile's owned device IDs (`profile.Devices`) so a downstream response cannot cause api-server to expose devices outside the logged-in profile.
 - **API token storage**: Profile API tokens are never stored plaintext. `apiTokenHash` is an HMAC-SHA-256 lookup value using `API_TOKEN_HASH_SECRET`; `apiTokenEncrypted` is AES-GCM encrypted using `API_TOKEN_ENCRYPTION_KEY`. Both env vars are mandatory and have no fallback to JWT/refresh secrets.
@@ -113,3 +113,30 @@ GitHub Actions (`.github/workflows/docker-image.yml`):
 - **Test job**: Go 1.26, MongoDB 8.0 replica set, runs `deps` + `vet` + `lint` + `test`
 - **Build job**: Multi-stage Docker build (hardened `alpine-base` runtime image, runs as UID 65534), pushes to `ks89/api-server` on Docker Hub
 - Triggers on push to `master`, `develop`, `ft*` branches and semver tags, PRs to `master`/`develop`, and manual `workflow_dispatch`
+
+## Controller command values
+
+Controller gRPC reads and writes use five-second timeouts derived from the HTTP
+request context, matching api-devices' command budget. Propagate cancellation;
+a timeout cannot prove that an already-submitted MQTT command was not delivered.
+
+Controller command requests require an explicit non-null numeric `value`; zero is
+valid. Validate every command against the owned feature's stored specification
+(bool 0/1, integer whole values, numeric bounds/step, or list membership) before
+forwarding any commands to api-devices. Keep response models and protobuf unchanged.
+
+## Profile device limit and online fan-out
+
+Admission enforces at most 100 devices per profile, including a transaction-local
+recheck for concurrent registration. `GET /api/online` therefore sends at most
+100 enabled online-feature pairs in its single alarm-api `POST /online/bulk`
+request. Keep admission's `MaxDevicesPerProfile`, alarm-api's bulk cap, and this
+flow aligned if changing the limit. Legacy over-limit profiles are out of scope.
+
+## Credential rotation boundary
+
+Profile API-token rotation updates backend credentials, not the compiled `API_TOKEN` in deployed firmware. Updating `secrets.h` and reflashing all affected devices after regeneration is expected operator behavior, not a missing feature. MongoDB rotation commits before the alarm-api migration; a later migration failure can return an error after credentials have changed.
+
+## Alarm deletion cleanup
+
+Device deletion calls `DELETE /alarms/{deviceUuid}/features/{featureUuid}` for every feature through the existing `HTTP_ALARM_ALARMS_API` base URL, in addition to sensor/controller and online cleanup. Any downstream error preserves the main device/profile/home references for retry. Alarm preferences, pending-event hashes, and pending-index entries are removed; notification history remains unchanged.

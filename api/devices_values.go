@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,7 +26,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const setValuesGRPCTimeout = time.Second
+const setValuesGRPCTimeout = 5 * time.Second
+
+type deviceFeatureValueReq struct {
+	FeatureUUID string      `json:"featureUuid" validate:"required"`
+	Type        models.Type `json:"type" validate:"required"`
+	Name        string      `json:"name" validate:"required"`
+	Value       *float64    `json:"value" validate:"required"`
+}
 
 // DevicesValues handles reading and writing feature values for devices.
 type DevicesValues struct {
@@ -110,7 +118,7 @@ func (dv *DevicesValues) GetValuesDevice(c *gin.Context) {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot get device values"})
 				return
 			}
-			state, err := dv.getControllerValue(&device, &feature, apiToken)
+			state, err := dv.getControllerValue(c.Request.Context(), &device, &feature, apiToken)
 			if err != nil {
 				dv.logger.Errorf("REST - GET - GetValuesDevice - cannot get values via gRPC, err = %v", err)
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot get values"})
@@ -163,7 +171,7 @@ func (dv *DevicesValues) PostValuesDevice(c *gin.Context) {
 		return
 	}
 
-	var featureStates []models.DeviceFeatureState
+	var featureStates []deviceFeatureValueReq
 	if err := c.ShouldBindJSON(&featureStates); err != nil {
 		dv.logger.Errorf("REST - POST - PostValuesDevice - invalid request payload, err %#v", err)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
@@ -214,8 +222,11 @@ func (dv *DevicesValues) PostValuesDevice(c *gin.Context) {
 		return
 	}
 
+	states := utils.MapSlice(featureStates, func(state deviceFeatureValueReq) models.DeviceFeatureState {
+		return models.DeviceFeatureState{FeatureUUID: state.FeatureUUID, Type: state.Type, Name: state.Name, Value: float32(*state.Value)}
+	})
 	// send via gRPC
-	err = dv.sendViaGrpc(&device, featureStates, apiToken)
+	err = dv.sendViaGrpc(c.Request.Context(), &device, states, apiToken)
 	if err != nil {
 		dv.logger.Errorf("REST - POST - PostValuesDevice - cannot set values via gRPC, err %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot set value"})
@@ -234,7 +245,7 @@ func (dv *DevicesValues) PostValuesDevice(c *gin.Context) {
 // getControllerValue calls gRPC to get a single controller feature value.
 // Having this as a separate function ensures that defer runs at the end of
 // each call, avoiding the resource leak that occurs with defer inside a for-loop.
-func (dv *DevicesValues) getControllerValue(device *models.Device, feature *models.Feature, apiToken string) (*models.DeviceFeatureState, error) {
+func (dv *DevicesValues) getControllerValue(parentCtx context.Context, device *models.Device, feature *models.Feature, apiToken string) (*models.DeviceFeatureState, error) {
 	conn, err := grpc.NewClient(dv.grpcTarget, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, err
@@ -242,7 +253,7 @@ func (dv *DevicesValues) getControllerValue(device *models.Device, feature *mode
 	defer conn.Close()
 
 	client := pb.NewDeviceClient(conn)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, setValuesGRPCTimeout)
 	defer cancel()
 
 	response, err := client.GetValue(ctx, &pb.GetValueRequest{
@@ -267,7 +278,7 @@ func (dv *DevicesValues) getControllerValue(device *models.Device, feature *mode
 	}, nil
 }
 
-func (dv *DevicesValues) sendViaGrpc(device *models.Device, featureStates []models.DeviceFeatureState, apiToken string) error {
+func (dv *DevicesValues) sendViaGrpc(parentCtx context.Context, device *models.Device, featureStates []models.DeviceFeatureState, apiToken string) error {
 	dv.logger.Infof("gRPC - sendViaGrpc - Called with featureStates = %#v", featureStates)
 
 	// Set up a connection to the gRPC server.
@@ -298,7 +309,7 @@ func (dv *DevicesValues) sendViaGrpc(device *models.Device, featureStates []mode
 	// -------------------------------------------------------
 	dv.logger.Info("gRPC - sendViaGrpc - gRPC server connected")
 
-	ctx, cancel := context.WithTimeout(context.Background(), setValuesGRPCTimeout)
+	ctx, cancel := context.WithTimeout(parentCtx, setValuesGRPCTimeout)
 	defer cancel()
 
 	requests := utils.MapSlice(featureStates, func(featureState models.DeviceFeatureState) *pb.SetValueRequest {
@@ -347,7 +358,7 @@ func isSuccessfulSetValueResponseStatus(status string) bool {
 		strings.EqualFold(normalizedStatus, "success")
 }
 
-func (dv *DevicesValues) validateFeatureStatesForDevice(device *models.Device, featureStates []models.DeviceFeatureState) error {
+func (dv *DevicesValues) validateFeatureStatesForDevice(device *models.Device, featureStates []deviceFeatureValueReq) error {
 	if len(featureStates) == 0 {
 		return fmt.Errorf("feature state list is empty")
 	}
@@ -371,8 +382,36 @@ func (dv *DevicesValues) validateFeatureStatesForDevice(device *models.Device, f
 		if featureState.Type != models.Controller || featureState.Name != feature.Name {
 			return fmt.Errorf("feature %s does not match device feature metadata", featureState.FeatureUUID)
 		}
+		if featureState.Value == nil || !validControllerValue(feature.Spec, *featureState.Value) {
+			return fmt.Errorf("feature %s value does not match its specification", featureState.FeatureUUID)
+		}
 	}
 	return nil
+}
+
+func validControllerValue(spec models.Spec, value float64) bool {
+	if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > math.MaxFloat32 {
+		return false
+	}
+	switch spec.Format {
+	case models.Bool:
+		return value == 0 || value == 1
+	case models.List:
+		for _, item := range spec.List {
+			if value == float64(item.Value) {
+				return true
+			}
+		}
+	case models.Int, models.Float:
+		if spec.Min == nil || spec.Max == nil || spec.Step == nil || *spec.Step <= 0 ||
+			value < *spec.Min || value > *spec.Max || (spec.Format == models.Int && value != math.Trunc(value)) {
+			return false
+		}
+		steps := (value - *spec.Min) / *spec.Step
+		// Allow rounding error in decimal steps such as 0.1.
+		return math.Abs(steps-math.Round(steps)) <= 1e-9
+	}
+	return false
 }
 
 func (dv *DevicesValues) getDevice(ctx context.Context, deviceID bson.ObjectID) (models.Device, error) {
