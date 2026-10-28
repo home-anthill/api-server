@@ -140,3 +140,17 @@ Profile API-token rotation updates backend credentials, not the compiled `API_TO
 ## Alarm deletion cleanup
 
 Device deletion calls `DELETE /alarms/{deviceUuid}/features/{featureUuid}` for every feature through the existing `HTTP_ALARM_ALARMS_API` base URL, in addition to sensor/controller and online cleanup. Any downstream error preserves the main device/profile/home references for retry. Alarm preferences, pending-event hashes, and pending-index entries are removed; notification history remains unchanged.
+
+## Redis notification preference contract
+
+Redis DB 3 alarm-settings hashes are the sole source of truth for per-feature
+`notificationSilenced`. Do not persist or deserialize a preference from MongoDB
+device metadata. Public `GET /api/devices/:id/notification-preferences` returns
+an array of `{featureUuid, notificationSilenced}` for all registered features.
+Internal `GET /alarms/:deviceUuid/notification-preferences` returns stored Redis
+settings; api-server supplies false for absent settings. Writes keep the existing
+per-feature PUT routes and require an explicit boolean. Redis errors must remain
+errors, never enabled defaults. GUI and Android load preferences in device details
+and refresh after writes, including failed writes with an uncertain outcome.
+No bulk API, migration, or compatibility fallback is required. Keep device deletion
+alarm cleanup and notification-history APIs unchanged.

@@ -1,6 +1,7 @@
 package integration_tests
 
 import (
+	"api-server/api"
 	devicepb "api-server/api/grpc/device"
 	"api-server/db"
 	"api-server/initialization"
@@ -56,6 +57,7 @@ var _ = Describe("Devices", func() {
 	var httpSensorMockServer *httptest.Server
 	var grpcMockServer *grpc.Server
 	var notificationPreferenceBody string
+	var notificationPreferencesUnavailable bool
 	var alarmDeleteCount atomic.Int32
 	var alarmDeleteShouldFail atomic.Bool
 	var onlineDeleteCalled atomic.Bool
@@ -169,6 +171,10 @@ var _ = Describe("Devices", func() {
 		_, _ = w.Write([]byte(`{}`))
 	})
 	updateOnlineFeatureNotificationHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if notificationPreferencesUnavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.Method != http.MethodPut {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
@@ -245,6 +251,15 @@ var _ = Describe("Devices", func() {
 			"/online/"+deviceOnlineSensor.UUID+"/features/"+deviceOnlineSensor.Features[0].UUID,
 			deleteOnlineSensorOnlineHandler,
 		)
+		onlineMux.HandleFunc("/alarms/"+deviceOnlineSensor.UUID+"/notification-preferences", func(w http.ResponseWriter, r *http.Request) {
+			if notificationPreferencesUnavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			err := json.NewEncoder(w).Encode([]api.FeatureNotificationPreference{{FeatureUUID: deviceOnlineSensor.Features[0].UUID, NotificationSilenced: true}})
+			Expect(err).ToNot(HaveOccurred())
+		})
 		onlineMux.HandleFunc(
 			"/alarms/"+deviceOnlineSensor.UUID+"/features/"+deviceOnlineSensor.Features[0].UUID+"/notifications",
 			updateOnlineFeatureNotificationHandler,
@@ -282,6 +297,7 @@ var _ = Describe("Devices", func() {
 		httpOnlineMockServer.Close()
 		httpSensorMockServer.Close()
 		notificationPreferenceBody = ""
+		notificationPreferencesUnavailable = false
 		testuutils.DropAllCollections(ctx, collProfiles, collHomes, collDevices)
 	})
 
@@ -603,6 +619,43 @@ var _ = Describe("Devices", func() {
 		})
 
 		When("profile owns the device", func() {
+			It("returns every device feature's notification preference, using false when no Redis setting exists", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+				Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceOnlineSensor.ID)).To(Succeed())
+				feature := deviceOnlineSensor.Features[0]
+				feature.UUID = uuid.NewString()
+				_, err := collDevices.UpdateOne(ctx, bson.M{"_id": deviceOnlineSensor.ID}, bson.M{"$push": bson.M{"features": feature}})
+				Expect(err).ToNot(HaveOccurred())
+				for _, unavailable := range []bool{false, true} {
+					notificationPreferencesUnavailable = unavailable
+					recorder := httptest.NewRecorder()
+					request := httptest.NewRequest(http.MethodGet, "/api/devices/"+deviceOnlineSensor.ID.Hex()+"/notification-preferences", nil)
+					request.Header.Set("Cookie", cookieSession)
+					request.Header.Set("Authorization", "Bearer "+jwtToken)
+					router.ServeHTTP(recorder, request)
+					if unavailable {
+						Expect(recorder.Code).To(Equal(http.StatusBadGateway))
+						continue
+					}
+					Expect(recorder.Code).To(Equal(http.StatusOK))
+					var preferences []api.FeatureNotificationPreference
+					Expect(json.Unmarshal(recorder.Body.Bytes(), &preferences)).To(Succeed())
+					Expect(preferences).To(Equal([]api.FeatureNotificationPreference{
+						{FeatureUUID: deviceOnlineSensor.Features[0].UUID, NotificationSilenced: true},
+						{FeatureUUID: feature.UUID, NotificationSilenced: false},
+					}))
+				}
+			})
+			It("rejects preference reads for a device outside the profile", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest(http.MethodGet, "/api/devices/"+deviceOnlineSensor.ID.Hex()+"/notification-preferences", nil)
+				request.Header.Set("Cookie", cookieSession)
+				request.Header.Set("Authorization", "Bearer "+jwtToken)
+				router.ServeHTTP(recorder, request)
+				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+			})
 			It("should silence feature notifications", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
@@ -628,7 +681,74 @@ var _ = Describe("Devices", func() {
 
 				deviceFromDb, err := testuutils.FindOneById[models.Device](ctx, collDevices, deviceOnlineSensor.ID)
 				Expect(err).ShouldNot(HaveOccurred())
-				Expect(deviceFromDb.Features[0].NotificationSilenced).To(BeTrue())
+				Expect(deviceFromDb.ModifiedAt.UnixMilli()).To(Equal(deviceOnlineSensor.ModifiedAt.UnixMilli()))
+				count, err := collDevices.CountDocuments(ctx, bson.M{"_id": deviceOnlineSensor.ID, "features.notificationSilenced": bson.M{"$exists": true}})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(count).To(BeZero())
+			})
+		})
+
+		When("you pass bad inputs", func() {
+			BeforeEach(func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+
+				err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceOnlineSensor.ID)
+				Expect(err).ShouldNot(HaveOccurred())
+			})
+
+			It("should reject a missing notificationSilenced field", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+
+				recorder := httptest.NewRecorder()
+				req := httptest.NewRequest(
+					http.MethodPut,
+					"/api/devices/"+deviceOnlineSensor.ID.Hex()+"/features/"+deviceOnlineSensor.Features[0].UUID+"/notifications",
+					bytes.NewBufferString(`{}`),
+				)
+				req.Header.Set("Cookie", cookieSession)
+				req.Header.Set("Authorization", "Bearer "+jwtToken)
+				req.Header.Set("Content-Type", "application/json")
+				router.ServeHTTP(recorder, req)
+
+				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+				Expect(notificationPreferenceBody).To(BeEmpty())
+			})
+
+			It("should reject a null notificationSilenced value", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+
+				recorder := httptest.NewRecorder()
+				req := httptest.NewRequest(
+					http.MethodPut,
+					"/api/devices/"+deviceOnlineSensor.ID.Hex()+"/features/"+deviceOnlineSensor.Features[0].UUID+"/notifications",
+					bytes.NewBufferString(`{"notificationSilenced":null}`),
+				)
+				req.Header.Set("Cookie", cookieSession)
+				req.Header.Set("Authorization", "Bearer "+jwtToken)
+				req.Header.Set("Content-Type", "application/json")
+				router.ServeHTTP(recorder, req)
+
+				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+				Expect(notificationPreferenceBody).To(BeEmpty())
+			})
+
+			It("should reject a non-boolean notificationSilenced value", func() {
+				jwtToken, cookieSession := testuutils.GetJwt(router)
+
+				recorder := httptest.NewRecorder()
+				req := httptest.NewRequest(
+					http.MethodPut,
+					"/api/devices/"+deviceOnlineSensor.ID.Hex()+"/features/"+deviceOnlineSensor.Features[0].UUID+"/notifications",
+					bytes.NewBufferString(`{"notificationSilenced":"false"}`),
+				)
+				req.Header.Set("Cookie", cookieSession)
+				req.Header.Set("Authorization", "Bearer "+jwtToken)
+				req.Header.Set("Content-Type", "application/json")
+				router.ServeHTTP(recorder, req)
+
+				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+				Expect(notificationPreferenceBody).To(BeEmpty())
 			})
 		})
 	})

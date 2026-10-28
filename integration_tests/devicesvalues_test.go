@@ -25,6 +25,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 var currentDate = time.Now()
@@ -65,14 +66,19 @@ var eco2SensorValue = float32(650)
 
 type deviceGrpcStub struct {
 	device.UnimplementedDeviceServer
-	ctx    context.Context
-	logger *zap.SugaredLogger
+	ctx                context.Context
+	logger             *zap.SugaredLogger
+	setValuesRequests  chan *device.SetValuesRequest
+	setValuesDelay     time.Duration
+	setValuesStarted   chan struct{}
+	setValuesCancelled chan error
 }
 
 func newDeviceGrpc(ctx context.Context, logger *zap.SugaredLogger) *deviceGrpcStub {
 	return &deviceGrpcStub{
-		ctx:    ctx,
-		logger: logger,
+		ctx:               ctx,
+		logger:            logger,
+		setValuesRequests: make(chan *device.SetValuesRequest, 1),
 	}
 }
 
@@ -90,6 +96,22 @@ func (handler *deviceGrpcStub) GetValue(ctx context.Context, in *device.GetValue
 
 // Attention: this function stub name must match the one defined in .proto file
 func (handler *deviceGrpcStub) SetValues(ctx context.Context, in *device.SetValuesRequest) (*device.SetValueResponse, error) {
+	handler.setValuesRequests <- in
+	if handler.setValuesStarted != nil {
+		close(handler.setValuesStarted)
+	}
+	if handler.setValuesDelay > 0 {
+		timer := time.NewTimer(handler.setValuesDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			if handler.setValuesCancelled != nil {
+				handler.setValuesCancelled <- ctx.Err()
+			}
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-timer.C:
+		}
+	}
 	fmt.Printf("gRPC stub - SetValue - received = %#v\n", in)
 	return &device.SetValueResponse{
 		Status:  "200",
@@ -106,6 +128,8 @@ var _ = Describe("DevicesValues", func() {
 	var collHomes *mongo.Collection
 	var collDevices *mongo.Collection
 	var grpcMockServer *grpc.Server
+	var grpcStub *deviceGrpcStub
+	var grpcListener net.Listener
 	var httpMockServer *httptest.Server
 	var oldGRPCURL string
 	var oldGRPCURLSet bool
@@ -321,7 +345,8 @@ var _ = Describe("DevicesValues", func() {
 		// to this exact listener before MustStart runs. Use 127.0.0.1 and an
 		// ephemeral port to avoid localhost IPv4/IPv6 ambiguity and fixed-port
 		// collisions between specs.
-		grpcListener, errGrpc := net.Listen("tcp", "127.0.0.1:0")
+		var errGrpc error
+		grpcListener, errGrpc = net.Listen("tcp", "127.0.0.1:0")
 		Expect(errGrpc).ShouldNot(HaveOccurred())
 
 		// Save and restore GRPC_URL because this test overrides process-wide env.
@@ -346,18 +371,8 @@ var _ = Describe("DevicesValues", func() {
 
 		// --------- start a gRPC server ---------
 		grpcMockServer = grpc.NewServer()
-		deviceGrpc := newDeviceGrpc(ctx, logger)
-		device.RegisterDeviceServer(grpcMockServer, deviceGrpc)
-		logger.Infof("register_test - gRPC client listening at %s", grpcListener.Addr().String())
-		go func() {
-			defer GinkgoRecover()
-			errGrpc := grpcMockServer.Serve(grpcListener)
-			// Stop() in AfterEach makes Serve return grpc.ErrServerStopped. That is
-			// normal cleanup, not a test failure; report only unexpected serve errors.
-			if errGrpc != nil && !errors.Is(errGrpc, grpc.ErrServerStopped) {
-				Fail(fmt.Sprintf("gRPC mock server failed: %v", errGrpc))
-			}
-		}()
+		grpcStub = newDeviceGrpc(ctx, logger)
+		device.RegisterDeviceServer(grpcMockServer, grpcStub)
 
 		// --------- start an HTTP server ---------
 		//registerResponse := `[{"id": 123412341234123412341234, "code": 200}]`
@@ -386,6 +401,20 @@ var _ = Describe("DevicesValues", func() {
 		httpMockServer.Listener = httpListener
 		go func() {
 			httpMockServer.Start()
+		}()
+	})
+
+	// Start serving after nested BeforeEach hooks configure the stub.
+	JustBeforeEach(func() {
+		logger.Infof("register_test - gRPC client listening at %s", grpcListener.Addr().String())
+		go func() {
+			defer GinkgoRecover()
+			errGrpc := grpcMockServer.Serve(grpcListener)
+			// Stop() in AfterEach makes Serve return grpc.ErrServerStopped. That is
+			// normal cleanup, not a test failure; report only unexpected serve errors.
+			if errGrpc != nil && !errors.Is(errGrpc, grpc.ErrServerStopped) {
+				Fail(fmt.Sprintf("gRPC mock server failed: %v", errGrpc))
+			}
 		}()
 	})
 
@@ -666,6 +695,140 @@ var _ = Describe("DevicesValues", func() {
 				router.ServeHTTP(recorder, request)
 				Expect(recorder.Code).To(Equal(http.StatusBadRequest))
 			})
+
+			When("values are checked against the stored feature specification", func() {
+				DescribeTable("should validate the controller value",
+					func(spec models.Spec, value float64, expectedStatus int) {
+						jwtToken, cookieSession := testuutils.GetJwt(router)
+						profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+						err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)
+						Expect(err).ShouldNot(HaveOccurred())
+
+						_, err = collDevices.UpdateOne(ctx, bson.M{"_id": deviceController.ID}, bson.M{"$set": bson.M{"features.0.spec": spec}})
+						Expect(err).ShouldNot(HaveOccurred())
+
+						body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q,"value":%v}]`, deviceController.Features[0].UUID, deviceController.Features[0].Name, value)
+						recorder := httptest.NewRecorder()
+						req := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body))
+						req.Header.Add("Cookie", cookieSession)
+						req.Header.Add("Authorization", "Bearer "+jwtToken)
+						req.Header.Add("Content-Type", `application/json`)
+						router.ServeHTTP(recorder, req)
+
+						Expect(recorder.Code).To(Equal(expectedStatus))
+						if expectedStatus == http.StatusOK {
+							var request *device.SetValuesRequest
+							Expect(grpcStub.setValuesRequests).To(Receive(&request))
+							Expect(request.GetFeatureValues()).To(HaveLen(1))
+							Expect(request.GetFeatureValues()[0].GetValue()).To(Equal(float32(value)))
+						} else {
+							Expect(recorder.Body.String()).To(Equal(`{"error":"invalid device feature"}`))
+							Expect(grpcStub.setValuesRequests).To(BeEmpty())
+						}
+					},
+					Entry("accepts bool zero", models.Spec{Format: models.Bool}, 0.0, http.StatusOK),
+					Entry("accepts bool one", models.Spec{Format: models.Bool}, 1.0, http.StatusOK),
+					Entry("rejects other bool values", models.Spec{Format: models.Bool}, 2.0, http.StatusBadRequest),
+					Entry("accepts a whole integer", models.Spec{Format: models.Int, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 20.0, http.StatusOK),
+					Entry("rejects a fractional integer", models.Spec{Format: models.Int, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 20.5, http.StatusBadRequest),
+					Entry("accepts a decimal step", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 22.1, http.StatusOK),
+					Entry("accepts the minimum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 16.0, http.StatusOK),
+					Entry("accepts the maximum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 30.0, http.StatusOK),
+					Entry("rejects below the minimum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 15.9, http.StatusBadRequest),
+					Entry("rejects above the maximum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 30.1, http.StatusBadRequest),
+					Entry("rejects an off-step value", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 22.15, http.StatusBadRequest),
+					Entry("accepts a list member", models.Spec{Format: models.List, List: []models.SpecListItem{{Value: -1}, {Value: 2}}}, -1.0, http.StatusOK),
+					Entry("rejects an unlisted value", models.Spec{Format: models.List, List: []models.SpecListItem{{Value: -1}, {Value: 2}}}, 0.0, http.StatusBadRequest),
+					Entry("rejects a missing specification", models.Spec{}, 0.0, http.StatusBadRequest),
+					Entry("rejects an incomplete specification", models.Spec{Format: models.Float}, 0.0, http.StatusBadRequest),
+				)
+			})
+
+			When("a command batch contains an invalid value", func() {
+				It("should reject the entire batch without calling gRPC", func() {
+					jwtToken, cookieSession := testuutils.GetJwt(router)
+					profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+					err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)
+					Expect(err).ShouldNot(HaveOccurred())
+
+					_, err = collDevices.UpdateOne(ctx, bson.M{"_id": deviceController.ID}, bson.M{"$set": bson.M{"features.0.spec": models.Spec{Format: models.Bool}}})
+					Expect(err).ShouldNot(HaveOccurred())
+
+					feature := deviceController.Features[0]
+					body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q,"value":0},{"featureUuid":%q,"type":"controller","name":%q,"value":2}]`, feature.UUID, feature.Name, feature.UUID, feature.Name)
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body))
+					req.Header.Add("Cookie", cookieSession)
+					req.Header.Add("Authorization", "Bearer "+jwtToken)
+					req.Header.Add("Content-Type", `application/json`)
+					router.ServeHTTP(recorder, req)
+
+					Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+					Expect(recorder.Body.String()).To(Equal(`{"error":"invalid device feature"}`))
+					Expect(grpcStub.setValuesRequests).To(BeEmpty())
+				})
+			})
+
+			When("gRPC takes more than one second", func() {
+				BeforeEach(func() {
+					grpcStub.setValuesDelay = 1100 * time.Millisecond
+				})
+				It("should set controller values when gRPC takes more than one second", func() {
+					jwtToken, cookieSession := testuutils.GetJwt(router)
+					profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+					Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)).To(Succeed())
+
+					body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q,"value":22.45}]`, deviceController.Features[0].UUID, deviceController.Features[0].Name)
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body))
+					req.Header.Set("Cookie", cookieSession)
+					req.Header.Set("Authorization", "Bearer "+jwtToken)
+					req.Header.Set("Content-Type", "application/json")
+					router.ServeHTTP(recorder, req)
+
+					Expect(recorder.Code).To(Equal(http.StatusOK))
+					Expect(recorder.Body.String()).To(Equal(`{"message":"set values success"}`))
+				})
+
+			})
+
+			When("the HTTP request is cancelled", func() {
+				BeforeEach(func() {
+					grpcStub.setValuesDelay = 10 * time.Second
+					grpcStub.setValuesStarted = make(chan struct{})
+					grpcStub.setValuesCancelled = make(chan error, 1)
+				})
+				It("should cancel the gRPC call when the HTTP request is cancelled", func() {
+					jwtToken, cookieSession := testuutils.GetJwt(router)
+					profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+					Expect(testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)).To(Succeed())
+
+					body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q,"value":22.45}]`, deviceController.Features[0].UUID, deviceController.Features[0].Name)
+					requestCtx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body)).WithContext(requestCtx)
+					req.Header.Set("Cookie", cookieSession)
+					req.Header.Set("Authorization", "Bearer "+jwtToken)
+					req.Header.Set("Content-Type", "application/json")
+
+					finished := make(chan struct{})
+					go func() {
+						defer close(finished)
+						router.ServeHTTP(recorder, req)
+					}()
+
+					// Cancel only after the request reaches gRPC, past the DB lookups.
+					Eventually(grpcStub.setValuesStarted, 3*time.Second).Should(BeClosed())
+					cancel()
+					Eventually(grpcStub.setValuesCancelled, time.Second).Should(Receive(Equal(context.Canceled)))
+					Eventually(finished, time.Second).Should(BeClosed())
+
+					// ServeHTTP has finished, so reading the recorder is race-safe.
+					Expect(recorder.Code).To(Equal(http.StatusInternalServerError))
+					Expect(recorder.Body.String()).To(Equal(`{"error":"cannot set value"}`))
+				})
+			})
 			It("should set a new value of a feature of that device", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
@@ -695,6 +858,30 @@ var _ = Describe("DevicesValues", func() {
 		})
 
 		When("you pass bad inputs", func() {
+			DescribeTable("should reject an invalid controller value payload",
+				func(value string) {
+					jwtToken, cookieSession := testuutils.GetJwt(router)
+					profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
+					err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)
+					Expect(err).ShouldNot(HaveOccurred())
+
+					body := fmt.Sprintf(`[{"featureUuid":%q,"type":"controller","name":%q%s}]`, deviceController.Features[0].UUID, deviceController.Features[0].Name, value)
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/api/devices/"+deviceController.ID.Hex()+"/values", bytes.NewBufferString(body))
+					req.Header.Add("Cookie", cookieSession)
+					req.Header.Add("Authorization", "Bearer "+jwtToken)
+					req.Header.Add("Content-Type", `application/json`)
+					router.ServeHTTP(recorder, req)
+
+					Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+					Expect(grpcStub.setValuesRequests).To(BeEmpty())
+				},
+				Entry("missing value", ""),
+				Entry("null value", `,"value":null`),
+				Entry("NaN is not valid JSON", `,"value":NaN`),
+				Entry("infinity is not valid JSON", `,"value":Infinity`),
+			)
+
 			It("should return an error, because ...", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 

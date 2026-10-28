@@ -34,7 +34,58 @@ type AssignDeviceReq struct {
 
 // UpdateFeatureNotificationReq is the request body for muting or unmuting notifications for a device feature.
 type UpdateFeatureNotificationReq struct {
-	NotificationSilenced bool `json:"notificationSilenced"`
+	NotificationSilenced *bool `json:"notificationSilenced"`
+}
+
+type FeatureNotificationPreference struct {
+	FeatureUUID          string `json:"featureUuid"`
+	NotificationSilenced bool   `json:"notificationSilenced"`
+}
+
+// GetNotificationPreferences returns Redis preferences for every registered feature.
+func (d *Devices) GetNotificationPreferences(c *gin.Context) {
+	id, err := bson.ObjectIDFromHex(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device id"})
+		return
+	}
+	profile, err := utils.GetLoggedProfileFromContext(c, d.collProfiles)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "cannot find profile"})
+		return
+	}
+	if !utils.Contains(profile.Devices, id) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "device does not belong to profile"})
+		return
+	}
+	var device models.Device
+	if err = d.collDevices.FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&device); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot find device"})
+		return
+	}
+	if !utils.IsValidUUID(device.UUID) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "invalid device UUID"})
+		return
+	}
+	_, body, err := utils.Get(d.alarmsByUUIDURL + url.PathEscape(device.UUID) + "/notification-preferences")
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "cannot get notification preferences"})
+		return
+	}
+	var preferences []FeatureNotificationPreference
+	if err = json.Unmarshal([]byte(body), &preferences); err != nil || preferences == nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "invalid notification preferences"})
+		return
+	}
+	byFeature := make(map[string]bool, len(preferences))
+	for _, preference := range preferences {
+		byFeature[preference.FeatureUUID] = preference.NotificationSilenced
+	}
+	result := make([]FeatureNotificationPreference, 0, len(device.Features))
+	for _, feature := range device.Features {
+		result = append(result, FeatureNotificationPreference{FeatureUUID: feature.UUID, NotificationSilenced: byFeature[feature.UUID]})
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // Devices handles device registration, lookup, and deletion.
@@ -464,6 +515,10 @@ func (d *Devices) PutFeatureNotification(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request payload"})
 		return
 	}
+	if input.NotificationSilenced == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "notificationSilenced must be a boolean"})
+		return
+	}
 
 	profileSession, err := utils.GetProfileFromContext(c)
 	if err != nil {
@@ -508,20 +563,6 @@ func (d *Devices) PutFeatureNotification(c *gin.Context) {
 	if !featureFound {
 		d.logger.Error("REST - PUT - PutFeatureNotification - cannot find feature")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "cannot find feature"})
-		return
-	}
-
-	filter := bson.M{"_id": deviceID, "features.uuid": featureUUID}
-	update := bson.M{
-		"$set": bson.M{
-			"features.$.notificationSilenced": input.NotificationSilenced,
-			"modifiedAt":                      time.Now(),
-		},
-	}
-	res, err := d.collDevices.UpdateOne(c.Request.Context(), filter, update)
-	if err != nil || res.MatchedCount == 0 {
-		d.logger.Errorf("REST - PUT - PutFeatureNotification - cannot update device feature, err = %#v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot update feature notification"})
 		return
 	}
 

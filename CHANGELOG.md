@@ -30,8 +30,9 @@
 
 ### Bug Fixes and Reliability
 
-- Reject missing/null controller command values and validate the whole batch against stored bool, integer, float range/step, and list specifications before forwarding to api-devices. Explicit zero remains valid; add focused unit and HTTP regression tests.
+- Use Redis as the sole source of truth for feature notification preferences. Add device-specific preference reads, require explicit booleans on writes, and remove the MongoDB-backed feature field.
 - Clean each feature’s alarm state before removing device/profile/home references using the existing alarm-api URL configuration. Cover multi-feature cleanup and failure/retry behavior; device-test mock servers use temporary ports to coexist with running services.
+- Reject missing/null controller command values and validate the whole batch against stored bool, integer, float range/step, and list specifications before forwarding to api-devices. Explicit zero remains valid; add focused unit and HTTP regression tests.
 - Align controller value gRPC reads/writes to five seconds and propagate HTTP request cancellation downstream; cover commands completing after one second and cancelled requests.
 
 ### Tests
