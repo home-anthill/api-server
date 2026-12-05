@@ -319,6 +319,14 @@ var _ = Describe("Devices", func() {
 				err = testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceSensor.ID)
 				Expect(err).ShouldNot(HaveOccurred())
 
+				lanUpdatedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+				publicUpdatedAt := lanUpdatedAt.Add(time.Hour)
+				_, err = collDevices.UpdateOne(ctx, bson.M{"_id": deviceController.ID}, bson.M{"$set": bson.M{
+					"lanIp": "192.168.1.20", "lanIpUpdatedAt": lanUpdatedAt,
+					"publicIp": "8.8.8.8", "publicIpUpdatedAt": publicUpdatedAt,
+				}})
+				Expect(err).ShouldNot(HaveOccurred())
+
 				recorder := httptest.NewRecorder()
 				req := httptest.NewRequest(http.MethodGet, "/api/devices", nil)
 				req.Header.Add("Cookie", cookieSession)
@@ -330,6 +338,14 @@ var _ = Describe("Devices", func() {
 				err = json.Unmarshal(recorder.Body.Bytes(), &devices)
 				Expect(err).ShouldNot(HaveOccurred())
 				Expect(devices).To(HaveLen(2))
+
+				Expect(devices).To(ContainElement(SatisfyAll(
+					HaveField("ID", deviceController.ID),
+					HaveField("LANIP", HaveValue(Equal("192.168.1.20"))),
+					HaveField("LANIPUpdatedAt", HaveValue(BeTemporally("==", lanUpdatedAt))),
+					HaveField("PublicIP", HaveValue(Equal("8.8.8.8"))),
+					HaveField("PublicIPUpdatedAt", HaveValue(BeTemporally("==", publicUpdatedAt))),
+				)))
 			})
 		})
 
