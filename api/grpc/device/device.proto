@@ -7,6 +7,7 @@ option go_package = "github.com/Ks89/home-anthill/api-server/device";
 service Device {
   rpc GetValue (GetValueRequest) returns (GetValueResponse) {}
   rpc SetValues (SetValuesRequest) returns (SetValueResponse) {}
+  rpc GetCommand (GetCommandRequest) returns (CommandStatus) {}
   rpc DeleteValue (DeleteValueRequest) returns (SetValueResponse) {}
 }
 
@@ -44,9 +45,23 @@ message SetValueRequest {
 message SetValueResponse {
   string status = 1;
   string message = 2;
+  CommandStatus command = 3;
 }
 
 message DeleteValueRequest {
   string deviceUuid = 1;
   string featureUuid = 2;
+}
+
+message GetCommandRequest {
+  string device_uuid = 1;
+  string command_id = 2;
+}
+
+message CommandStatus {
+  string command_id = 1;
+  string status = 2;
+  int64 expires_at = 3;
+  string message = 4;
+  repeated SetValueRequest applied_values = 5;
 }

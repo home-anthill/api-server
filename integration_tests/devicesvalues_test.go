@@ -114,8 +114,9 @@ func (handler *deviceGrpcStub) SetValues(ctx context.Context, in *device.SetValu
 	}
 	fmt.Printf("gRPC stub - SetValue - received = %#v\n", in)
 	return &device.SetValueResponse{
-		Status:  "200",
-		Message: "Updated",
+		Status: "202",
+		Command: &device.CommandStatus{CommandId: "4b159db4-b0d9-4ebe-8a8b-498c6af8a8fc", Status: "pending",
+			ExpiresAt: time.Now().Add(15 * time.Second).UnixMilli()},
 	}, nil
 }
 
@@ -446,11 +447,15 @@ var _ = Describe("DevicesValues", func() {
 
 		When("profile owns a controller device", func() {
 
-			It("should get device value of a specific feature", func() {
+			It("should return both controller UUIDs when names match", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
 
 				err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)
+				Expect(err).ShouldNot(HaveOccurred())
+				other := deviceController.Features[0]
+				other.UUID = uuid.NewString()
+				_, err = collDevices.UpdateOne(ctx, bson.M{"_id": deviceController.ID}, bson.M{"$push": bson.M{"features": other}})
 				Expect(err).ShouldNot(HaveOccurred())
 
 				recorder := httptest.NewRecorder()
@@ -463,7 +468,9 @@ var _ = Describe("DevicesValues", func() {
 				var deviceStates []models.DeviceFeatureState
 				err = json.Unmarshal(recorder.Body.Bytes(), &deviceStates)
 				Expect(err).ShouldNot(HaveOccurred())
-				Expect(deviceStates).To(HaveLen(1))
+				Expect(deviceStates).To(HaveLen(2))
+				Expect(deviceStates[0].FeatureUUID).To(Equal(deviceController.Features[0].UUID))
+				Expect(deviceStates[1].FeatureUUID).To(Equal(other.UUID))
 				Expect(deviceStates[0].Value).To(Equal(controllerValue))
 				Expect(deviceStates[0].CreatedAt).To(Equal(currentDate.UnixMilli()))
 				Expect(deviceStates[0].ModifiedAt).To(Equal(currentDate.UnixMilli()))
@@ -716,7 +723,7 @@ var _ = Describe("DevicesValues", func() {
 						router.ServeHTTP(recorder, req)
 
 						Expect(recorder.Code).To(Equal(expectedStatus))
-						if expectedStatus == http.StatusOK {
+						if expectedStatus == http.StatusAccepted {
 							var request *device.SetValuesRequest
 							Expect(grpcStub.setValuesRequests).To(Receive(&request))
 							Expect(request.GetFeatureValues()).To(HaveLen(1))
@@ -726,18 +733,18 @@ var _ = Describe("DevicesValues", func() {
 							Expect(grpcStub.setValuesRequests).To(BeEmpty())
 						}
 					},
-					Entry("accepts bool zero", models.Spec{Format: models.Bool}, 0.0, http.StatusOK),
-					Entry("accepts bool one", models.Spec{Format: models.Bool}, 1.0, http.StatusOK),
+					Entry("accepts bool zero", models.Spec{Format: models.Bool}, 0.0, http.StatusAccepted),
+					Entry("accepts bool one", models.Spec{Format: models.Bool}, 1.0, http.StatusAccepted),
 					Entry("rejects other bool values", models.Spec{Format: models.Bool}, 2.0, http.StatusBadRequest),
-					Entry("accepts a whole integer", models.Spec{Format: models.Int, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 20.0, http.StatusOK),
+					Entry("accepts a whole integer", models.Spec{Format: models.Int, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 20.0, http.StatusAccepted),
 					Entry("rejects a fractional integer", models.Spec{Format: models.Int, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 20.5, http.StatusBadRequest),
-					Entry("accepts a decimal step", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 22.1, http.StatusOK),
-					Entry("accepts the minimum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 16.0, http.StatusOK),
-					Entry("accepts the maximum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 30.0, http.StatusOK),
+					Entry("accepts a decimal step", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 22.1, http.StatusAccepted),
+					Entry("accepts the minimum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 16.0, http.StatusAccepted),
+					Entry("accepts the maximum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 30.0, http.StatusAccepted),
 					Entry("rejects below the minimum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 15.9, http.StatusBadRequest),
 					Entry("rejects above the maximum", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 30.1, http.StatusBadRequest),
 					Entry("rejects an off-step value", models.Spec{Format: models.Float, Min: new(16.0), Max: new(30.0), Step: new(0.1)}, 22.15, http.StatusBadRequest),
-					Entry("accepts a list member", models.Spec{Format: models.List, List: []models.SpecListItem{{Value: -1}, {Value: 2}}}, -1.0, http.StatusOK),
+					Entry("accepts a list member", models.Spec{Format: models.List, List: []models.SpecListItem{{Value: -1}, {Value: 2}}}, -1.0, http.StatusAccepted),
 					Entry("rejects an unlisted value", models.Spec{Format: models.List, List: []models.SpecListItem{{Value: -1}, {Value: 2}}}, 0.0, http.StatusBadRequest),
 					Entry("rejects a missing specification", models.Spec{}, 0.0, http.StatusBadRequest),
 					Entry("rejects an incomplete specification", models.Spec{Format: models.Float}, 0.0, http.StatusBadRequest),
@@ -786,8 +793,8 @@ var _ = Describe("DevicesValues", func() {
 					req.Header.Set("Content-Type", "application/json")
 					router.ServeHTTP(recorder, req)
 
-					Expect(recorder.Code).To(Equal(http.StatusOK))
-					Expect(recorder.Body.String()).To(Equal(`{"message":"set values success"}`))
+					Expect(recorder.Code).To(Equal(http.StatusAccepted))
+					Expect(recorder.Body.String()).To(ContainSubstring(`"status":"pending"`))
 				})
 
 			})
@@ -825,21 +832,26 @@ var _ = Describe("DevicesValues", func() {
 					Eventually(finished, time.Second).Should(BeClosed())
 
 					// ServeHTTP has finished, so reading the recorder is race-safe.
-					Expect(recorder.Code).To(Equal(http.StatusInternalServerError))
-					Expect(recorder.Body.String()).To(Equal(`{"error":"cannot set value"}`))
+					Expect(recorder.Code).To(Equal(http.StatusBadGateway))
+					Expect(recorder.Body.String()).To(Equal(`{"error":"cannot submit controller command"}`))
 				})
 			})
-			It("should set a new value of a feature of that device", func() {
+			It("should forward only the updated controller when names match", func() {
 				jwtToken, cookieSession := testuutils.GetJwt(router)
 				profileRes := testuutils.GetLoggedProfile(router, jwtToken, cookieSession)
 
 				err := testuutils.AssignDeviceToProfile(ctx, collProfiles, profileRes.ID, deviceController.ID)
 				Expect(err).ShouldNot(HaveOccurred())
 
+				other := deviceController.Features[0]
+				other.UUID = uuid.NewString()
+				_, err = collDevices.UpdateOne(ctx, bson.M{"_id": deviceController.ID}, bson.M{"$push": bson.M{"features": other}})
+				Expect(err).NotTo(HaveOccurred())
+
 				devStates := []*models.DeviceFeatureState{{
-					FeatureUUID: deviceController.Features[0].UUID,
+					FeatureUUID: other.UUID,
 					Type:        models.Controller,
-					Name:        deviceController.Features[0].Name,
+					Name:        other.Name,
 					Value:       float32(22.45),
 				}}
 				var deviceStates bytes.Buffer
@@ -852,8 +864,12 @@ var _ = Describe("DevicesValues", func() {
 				req.Header.Add("Authorization", "Bearer "+jwtToken)
 				req.Header.Add("Content-Type", `application/json`)
 				router.ServeHTTP(recorder, req)
-				Expect(recorder.Code).To(Equal(http.StatusOK))
-				Expect(recorder.Body.String()).To(Equal(`{"message":"set values success"}`))
+				Expect(recorder.Code).To(Equal(http.StatusAccepted))
+				Expect(recorder.Body.String()).To(ContainSubstring(`"status":"pending"`))
+				var forwarded *device.SetValuesRequest
+				Expect(grpcStub.setValuesRequests).To(Receive(&forwarded))
+				Expect(forwarded.GetFeatureValues()).To(HaveLen(1))
+				Expect(forwarded.GetFeatureValues()[0].GetFeatureUuid()).To(Equal(other.UUID))
 			})
 		})
 

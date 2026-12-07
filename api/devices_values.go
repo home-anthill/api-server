@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,6 +21,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -225,19 +225,82 @@ func (dv *DevicesValues) PostValuesDevice(c *gin.Context) {
 	states := utils.MapSlice(featureStates, func(state deviceFeatureValueReq) models.DeviceFeatureState {
 		return models.DeviceFeatureState{FeatureUUID: state.FeatureUUID, Type: state.Type, Name: state.Name, Value: float32(*state.Value)}
 	})
-	// send via gRPC
-	err = dv.sendViaGrpc(c.Request.Context(), &device, states, apiToken)
+	response, err := dv.sendViaGrpc(c.Request.Context(), &device, states, apiToken)
 	if err != nil {
-		dv.logger.Errorf("REST - POST - PostValuesDevice - cannot set values via gRPC, err %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "cannot set value"})
+		dv.logger.Errorw("Cannot submit controller command", "error", err)
+		switch status.Code(err) {
+		case codes.InvalidArgument:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid controller command"})
+		case codes.Aborted:
+			c.JSON(http.StatusConflict, gin.H{"error": "another command is pending"})
+		default:
+			c.JSON(http.StatusBadGateway, gin.H{"error": "cannot submit controller command"})
+		}
 		return
 	}
+	if response.GetCommand() == nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "missing command status"})
+		return
+	}
+	result := commandJSON(response.GetCommand())
+	result["statusUrl"] = "/api/devices/" + objectID.Hex() + "/commands/" + response.Command.CommandId
+	if response.Status == "409" {
+		result["message"] = "Another command is pending"
+		c.JSON(http.StatusConflict, result)
+		return
+	}
+	c.Header("Location", result["statusUrl"].(string))
+	c.JSON(http.StatusAccepted, result)
+}
 
-	dv.logger.Infow("AUDIT - device values set",
-		"profileID", profile.ID.Hex(),
-		"deviceID", objectID.Hex(),
-	)
-	c.JSON(http.StatusOK, gin.H{"message": "set values success"})
+func (dv *DevicesValues) GetCommand(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	id, err := bson.ObjectIDFromHex(c.Param("id"))
+	commandID := c.Param("commandId")
+	if err != nil || !utils.IsValidUUID(commandID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid device or command ID"})
+		return
+	}
+	profile, err := utils.GetLoggedProfileFromContext(c, dv.collProfiles)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "cannot find profile"})
+		return
+	}
+	if !utils.Contains(profile.Devices, id) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "command not found"})
+		return
+	}
+	dev, err := dv.getDevice(c.Request.Context(), id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "device not found"})
+		return
+	}
+	dialOption, _, err := utils.BuildSecurityDialOption()
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "cannot read command status"})
+		return
+	}
+	conn, err := grpc.NewClient(dv.grpcTarget, dialOption)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "cannot read command status"})
+		return
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), setValuesGRPCTimeout)
+	defer cancel()
+	command, err := pb.NewDeviceClient(conn).GetCommand(ctx, &pb.GetCommandRequest{
+		DeviceUuid: dev.UUID,
+		CommandId: commandID,
+	})
+	if status.Code(err) == codes.NotFound {
+		c.JSON(http.StatusNotFound, gin.H{"error": "command not found"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "cannot read command status"})
+		return
+	}
+	c.JSON(http.StatusOK, commandJSON(command))
 }
 
 // ------------------------------ Private methods ------------------------------
@@ -278,14 +341,14 @@ func (dv *DevicesValues) getControllerValue(parentCtx context.Context, device *m
 	}, nil
 }
 
-func (dv *DevicesValues) sendViaGrpc(parentCtx context.Context, device *models.Device, featureStates []models.DeviceFeatureState, apiToken string) error {
+func (dv *DevicesValues) sendViaGrpc(parentCtx context.Context, device *models.Device, featureStates []models.DeviceFeatureState, apiToken string) (*pb.SetValueResponse, error) {
 	dv.logger.Infof("gRPC - sendViaGrpc - Called with featureStates = %#v", featureStates)
 
 	// Set up a connection to the gRPC server.
 	securityDialOption, isSecure, err := utils.BuildSecurityDialOption()
 	if err != nil {
 		dv.logger.Errorf("gRPC - sendViaGrpc - Cannot build security dial option object!, err %#v", err)
-		return customerrors.Wrap(http.StatusInternalServerError, err, "Cannot create securityDialOption to prepare the gRPC connection")
+		return nil, customerrors.Wrap(http.StatusInternalServerError, err, "Cannot create securityDialOption to prepare the gRPC connection")
 	}
 	if isSecure {
 		dv.logger.Info("gRPC - sendViaGrpc - GRPC secure enabled!")
@@ -296,7 +359,7 @@ func (dv *DevicesValues) sendViaGrpc(parentCtx context.Context, device *models.D
 	conn, err := grpc.NewClient(dv.grpcTarget, securityDialOption)
 	if err != nil {
 		dv.logger.Errorf("gRPC - sendViaGrpc - cannot connect via gRPC, err %#v", err)
-		return customerrors.GrpcSendError{
+		return nil, customerrors.GrpcSendError{
 			Status:  customerrors.ConnectionError,
 			Message: "Cannot connect to api-devices",
 		}
@@ -339,23 +402,10 @@ func (dv *DevicesValues) sendViaGrpc(parentCtx context.Context, device *models.D
 		} else {
 			dv.logger.Errorf("gRPC - sendViaGrpc - SetValues failed, err %v", errSend)
 		}
-		return errSend
+		return nil, errSend
 	}
 
-	if !isSuccessfulSetValueResponseStatus(response.GetStatus()) {
-		return fmt.Errorf("gRPC SetValues returned status %s: %s", response.GetStatus(), response.GetMessage())
-	}
-
-	dv.logger.Debugf("gRPC - sendViaGrpc - Device set value response %#v", response)
-	return nil
-}
-
-func isSuccessfulSetValueResponseStatus(status string) bool {
-	normalizedStatus := strings.TrimSpace(status)
-	return normalizedStatus == "" ||
-		normalizedStatus == "200" ||
-		strings.EqualFold(normalizedStatus, "ok") ||
-		strings.EqualFold(normalizedStatus, "success")
+	return response, nil
 }
 
 func (dv *DevicesValues) validateFeatureStatesForDevice(device *models.Device, featureStates []deviceFeatureValueReq) error {
@@ -389,6 +439,16 @@ func (dv *DevicesValues) validateFeatureStatesForDevice(device *models.Device, f
 	return nil
 }
 
+func (dv *DevicesValues) getDevice(ctx context.Context, deviceID bson.ObjectID) (models.Device, error) {
+	dv.logger.Debug("getDevice - searching device with objectId: ", deviceID)
+	var device models.Device
+	err := dv.collDevices.FindOne(ctx, bson.M{
+		"_id": deviceID,
+	}).Decode(&device)
+	dv.logger.Debug("Device found: ", device)
+	return device, err
+}
+
 func validControllerValue(spec models.Spec, value float64) bool {
 	if math.IsNaN(value) || math.IsInf(value, 0) || math.Abs(value) > math.MaxFloat32 {
 		return false
@@ -414,12 +474,16 @@ func validControllerValue(spec models.Spec, value float64) bool {
 	return false
 }
 
-func (dv *DevicesValues) getDevice(ctx context.Context, deviceID bson.ObjectID) (models.Device, error) {
-	dv.logger.Debug("getDevice - searching device with objectId: ", deviceID)
-	var device models.Device
-	err := dv.collDevices.FindOne(ctx, bson.M{
-		"_id": deviceID,
-	}).Decode(&device)
-	dv.logger.Debug("Device found: ", device)
-	return device, err
+func commandJSON(command *pb.CommandStatus) gin.H {
+	values := make([]gin.H, 0, len(command.AppliedValues))
+	for _, value := range command.AppliedValues {
+		values = append(values, gin.H{"featureUuid": value.FeatureUuid, "value": value.Value})
+	}
+	return gin.H{
+		"commandId": command.CommandId,
+		"status": command.Status,
+		"expiresAt": command.ExpiresAt,
+		"message": command.Message,
+		"appliedValues": values
+	}
 }

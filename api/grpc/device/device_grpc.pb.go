@@ -21,6 +21,7 @@ const _ = grpc.SupportPackageIsVersion9
 const (
 	Device_GetValue_FullMethodName    = "/device.Device/GetValue"
 	Device_SetValues_FullMethodName   = "/device.Device/SetValues"
+	Device_GetCommand_FullMethodName  = "/device.Device/GetCommand"
 	Device_DeleteValue_FullMethodName = "/device.Device/DeleteValue"
 )
 
@@ -30,6 +31,7 @@ const (
 type DeviceClient interface {
 	GetValue(ctx context.Context, in *GetValueRequest, opts ...grpc.CallOption) (*GetValueResponse, error)
 	SetValues(ctx context.Context, in *SetValuesRequest, opts ...grpc.CallOption) (*SetValueResponse, error)
+	GetCommand(ctx context.Context, in *GetCommandRequest, opts ...grpc.CallOption) (*CommandStatus, error)
 	DeleteValue(ctx context.Context, in *DeleteValueRequest, opts ...grpc.CallOption) (*SetValueResponse, error)
 }
 
@@ -61,6 +63,16 @@ func (c *deviceClient) SetValues(ctx context.Context, in *SetValuesRequest, opts
 	return out, nil
 }
 
+func (c *deviceClient) GetCommand(ctx context.Context, in *GetCommandRequest, opts ...grpc.CallOption) (*CommandStatus, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CommandStatus)
+	err := c.cc.Invoke(ctx, Device_GetCommand_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *deviceClient) DeleteValue(ctx context.Context, in *DeleteValueRequest, opts ...grpc.CallOption) (*SetValueResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetValueResponse)
@@ -77,6 +89,7 @@ func (c *deviceClient) DeleteValue(ctx context.Context, in *DeleteValueRequest, 
 type DeviceServer interface {
 	GetValue(context.Context, *GetValueRequest) (*GetValueResponse, error)
 	SetValues(context.Context, *SetValuesRequest) (*SetValueResponse, error)
+	GetCommand(context.Context, *GetCommandRequest) (*CommandStatus, error)
 	DeleteValue(context.Context, *DeleteValueRequest) (*SetValueResponse, error)
 	mustEmbedUnimplementedDeviceServer()
 }
@@ -93,6 +106,9 @@ func (UnimplementedDeviceServer) GetValue(context.Context, *GetValueRequest) (*G
 }
 func (UnimplementedDeviceServer) SetValues(context.Context, *SetValuesRequest) (*SetValueResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetValues not implemented")
+}
+func (UnimplementedDeviceServer) GetCommand(context.Context, *GetCommandRequest) (*CommandStatus, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCommand not implemented")
 }
 func (UnimplementedDeviceServer) DeleteValue(context.Context, *DeleteValueRequest) (*SetValueResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteValue not implemented")
@@ -154,6 +170,24 @@ func _Device_SetValues_Handler(srv interface{}, ctx context.Context, dec func(in
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Device_GetCommand_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCommandRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceServer).GetCommand(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Device_GetCommand_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceServer).GetCommand(ctx, req.(*GetCommandRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Device_DeleteValue_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(DeleteValueRequest)
 	if err := dec(in); err != nil {
@@ -186,6 +220,10 @@ var Device_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetValues",
 			Handler:    _Device_SetValues_Handler,
+		},
+		{
+			MethodName: "GetCommand",
+			Handler:    _Device_GetCommand_Handler,
 		},
 		{
 			MethodName: "DeleteValue",

@@ -321,6 +321,7 @@ type SetValueResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        string                 `protobuf:"bytes,1,opt,name=status,proto3" json:"status,omitempty"`
 	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Command       *CommandStatus         `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -367,6 +368,13 @@ func (x *SetValueResponse) GetMessage() string {
 		return x.Message
 	}
 	return ""
+}
+
+func (x *SetValueResponse) GetCommand() *CommandStatus {
+	if x != nil {
+		return x.Command
+	}
+	return nil
 }
 
 type DeleteValueRequest struct {
@@ -421,6 +429,134 @@ func (x *DeleteValueRequest) GetFeatureUuid() string {
 	return ""
 }
 
+type GetCommandRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DeviceUuid    string                 `protobuf:"bytes,1,opt,name=device_uuid,json=deviceUuid,proto3" json:"device_uuid,omitempty"`
+	CommandId     string                 `protobuf:"bytes,2,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetCommandRequest) Reset() {
+	*x = GetCommandRequest{}
+	mi := &file_api_grpc_device_device_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetCommandRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetCommandRequest) ProtoMessage() {}
+
+func (x *GetCommandRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_grpc_device_device_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetCommandRequest.ProtoReflect.Descriptor instead.
+func (*GetCommandRequest) Descriptor() ([]byte, []int) {
+	return file_api_grpc_device_device_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *GetCommandRequest) GetDeviceUuid() string {
+	if x != nil {
+		return x.DeviceUuid
+	}
+	return ""
+}
+
+func (x *GetCommandRequest) GetCommandId() string {
+	if x != nil {
+		return x.CommandId
+	}
+	return ""
+}
+
+type CommandStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CommandId     string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	ExpiresAt     int64                  `protobuf:"varint,3,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	Message       string                 `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	AppliedValues []*SetValueRequest     `protobuf:"bytes,5,rep,name=applied_values,json=appliedValues,proto3" json:"applied_values,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandStatus) Reset() {
+	*x = CommandStatus{}
+	mi := &file_api_grpc_device_device_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandStatus) ProtoMessage() {}
+
+func (x *CommandStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_api_grpc_device_device_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandStatus.ProtoReflect.Descriptor instead.
+func (*CommandStatus) Descriptor() ([]byte, []int) {
+	return file_api_grpc_device_device_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CommandStatus) GetCommandId() string {
+	if x != nil {
+		return x.CommandId
+	}
+	return ""
+}
+
+func (x *CommandStatus) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *CommandStatus) GetExpiresAt() int64 {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return 0
+}
+
+func (x *CommandStatus) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *CommandStatus) GetAppliedValues() []*SetValueRequest {
+	if x != nil {
+		return x.AppliedValues
+	}
+	return nil
+}
+
 var File_api_grpc_device_device_proto protoreflect.FileDescriptor
 
 const file_api_grpc_device_device_proto_rawDesc = "" +
@@ -454,18 +590,34 @@ const file_api_grpc_device_device_proto_rawDesc = "" +
 	"\x0fSetValueRequest\x12 \n" +
 	"\vfeatureUuid\x18\x01 \x01(\tR\vfeatureUuid\x12 \n" +
 	"\vfeatureName\x18\x02 \x01(\tR\vfeatureName\x12\x14\n" +
-	"\x05value\x18\x03 \x01(\x02R\x05value\"D\n" +
+	"\x05value\x18\x03 \x01(\x02R\x05value\"u\n" +
 	"\x10SetValueResponse\x12\x16\n" +
 	"\x06status\x18\x01 \x01(\tR\x06status\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"V\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12/\n" +
+	"\acommand\x18\x03 \x01(\v2\x15.device.CommandStatusR\acommand\"V\n" +
 	"\x12DeleteValueRequest\x12\x1e\n" +
 	"\n" +
 	"deviceUuid\x18\x01 \x01(\tR\n" +
 	"deviceUuid\x12 \n" +
-	"\vfeatureUuid\x18\x02 \x01(\tR\vfeatureUuid2\xd3\x01\n" +
+	"\vfeatureUuid\x18\x02 \x01(\tR\vfeatureUuid\"S\n" +
+	"\x11GetCommandRequest\x12\x1f\n" +
+	"\vdevice_uuid\x18\x01 \x01(\tR\n" +
+	"deviceUuid\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x02 \x01(\tR\tcommandId\"\xbf\x01\n" +
+	"\rCommandStatus\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x03 \x01(\x03R\texpiresAt\x12\x18\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12>\n" +
+	"\x0eapplied_values\x18\x05 \x03(\v2\x17.device.SetValueRequestR\rappliedValues2\x95\x02\n" +
 	"\x06Device\x12?\n" +
 	"\bGetValue\x12\x17.device.GetValueRequest\x1a\x18.device.GetValueResponse\"\x00\x12A\n" +
-	"\tSetValues\x12\x18.device.SetValuesRequest\x1a\x18.device.SetValueResponse\"\x00\x12E\n" +
+	"\tSetValues\x12\x18.device.SetValuesRequest\x1a\x18.device.SetValueResponse\"\x00\x12@\n" +
+	"\n" +
+	"GetCommand\x12\x19.device.GetCommandRequest\x1a\x15.device.CommandStatus\"\x00\x12E\n" +
 	"\vDeleteValue\x12\x1a.device.DeleteValueRequest\x1a\x18.device.SetValueResponse\"\x00B0Z.github.com/Ks89/home-anthill/api-server/deviceb\x06proto3"
 
 var (
@@ -480,7 +632,7 @@ func file_api_grpc_device_device_proto_rawDescGZIP() []byte {
 	return file_api_grpc_device_device_proto_rawDescData
 }
 
-var file_api_grpc_device_device_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_api_grpc_device_device_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_api_grpc_device_device_proto_goTypes = []any{
 	(*GetValueRequest)(nil),    // 0: device.GetValueRequest
 	(*GetValueResponse)(nil),   // 1: device.GetValueResponse
@@ -488,20 +640,26 @@ var file_api_grpc_device_device_proto_goTypes = []any{
 	(*SetValueRequest)(nil),    // 3: device.SetValueRequest
 	(*SetValueResponse)(nil),   // 4: device.SetValueResponse
 	(*DeleteValueRequest)(nil), // 5: device.DeleteValueRequest
+	(*GetCommandRequest)(nil),  // 6: device.GetCommandRequest
+	(*CommandStatus)(nil),      // 7: device.CommandStatus
 }
 var file_api_grpc_device_device_proto_depIdxs = []int32{
 	3, // 0: device.SetValuesRequest.featureValues:type_name -> device.SetValueRequest
-	0, // 1: device.Device.GetValue:input_type -> device.GetValueRequest
-	2, // 2: device.Device.SetValues:input_type -> device.SetValuesRequest
-	5, // 3: device.Device.DeleteValue:input_type -> device.DeleteValueRequest
-	1, // 4: device.Device.GetValue:output_type -> device.GetValueResponse
-	4, // 5: device.Device.SetValues:output_type -> device.SetValueResponse
-	4, // 6: device.Device.DeleteValue:output_type -> device.SetValueResponse
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	7, // 1: device.SetValueResponse.command:type_name -> device.CommandStatus
+	3, // 2: device.CommandStatus.applied_values:type_name -> device.SetValueRequest
+	0, // 3: device.Device.GetValue:input_type -> device.GetValueRequest
+	2, // 4: device.Device.SetValues:input_type -> device.SetValuesRequest
+	6, // 5: device.Device.GetCommand:input_type -> device.GetCommandRequest
+	5, // 6: device.Device.DeleteValue:input_type -> device.DeleteValueRequest
+	1, // 7: device.Device.GetValue:output_type -> device.GetValueResponse
+	4, // 8: device.Device.SetValues:output_type -> device.SetValueResponse
+	7, // 9: device.Device.GetCommand:output_type -> device.CommandStatus
+	4, // 10: device.Device.DeleteValue:output_type -> device.SetValueResponse
+	7, // [7:11] is the sub-list for method output_type
+	3, // [3:7] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_api_grpc_device_device_proto_init() }
@@ -515,7 +673,7 @@ func file_api_grpc_device_device_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_grpc_device_device_proto_rawDesc), len(file_api_grpc_device_device_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

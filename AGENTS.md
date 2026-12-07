@@ -2,6 +2,8 @@
 
 Use ASCII hyphen-minus (U+002D, `-`) for minus signs in project files. Replace Unicode minus signs (U+2212) with ASCII hyphen-minus when editing.
 
+Assume the current design and data format in code changes and explanations. Omit legacy compatibility, fallbacks, and migration paths unless the user explicitly requests them.
+
 ## Project Overview
 
 **home-anthill/api-server** is the central REST API backend for the home-anthill IoT/home automation platform. It manages homes, rooms, devices (sensors/controllers), user profiles, and real-time device status. Built with Go + Gin, backed by MongoDB, with gRPC for device communication.

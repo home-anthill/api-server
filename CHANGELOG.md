@@ -4,6 +4,7 @@
 
 ### Features
 
+- Return command IDs from controller submissions and expose JWT-protected command status.
 - Return registered feature display names in device metadata.
 - Include optional LAN and public IP addresses and independent confirmation timestamps in authenticated device metadata.
 - Extended the existing sensor device-values API test with `level`, negative fractional `altitude`, `co2`, and fractional `ph`, using explicit mock routes and checking feature UUIDs, values, ordering, and timestamps.

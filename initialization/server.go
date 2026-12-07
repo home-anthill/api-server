@@ -183,6 +183,7 @@ func RegisterRoutes(router *gin.Engine, logger *zap.SugaredLogger, validate *val
 		private.DELETE("/devices/:id", devices.DeleteDevice)
 
 		private.GET("/devices/:id/values", devicesValues.GetValuesDevice)
+		private.GET("/devices/:id/commands/:commandId", devicesValues.GetCommand)
 		private.POST("/devices/:id/values", devicesValues.PostValuesDevice)
 
 		private.POST("/fcmtoken", fcmToken.PostFCMToken)
