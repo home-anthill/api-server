@@ -480,10 +480,10 @@ func commandJSON(command *pb.CommandStatus) gin.H {
 		values = append(values, gin.H{"featureUuid": value.FeatureUuid, "value": value.Value})
 	}
 	return gin.H{
-		"commandId": command.CommandId,
-		"status": command.Status,
-		"expiresAt": command.ExpiresAt,
-		"message": command.Message,
-		"appliedValues": values
+		"commandId":     command.CommandId,
+		"status":        command.Status,
+		"expiresAt":     command.ExpiresAt,
+		"message":       command.Message,
+		"appliedValues": values,
 	}
 }
