@@ -144,7 +144,7 @@ var _ = Describe("DevicesValues", func() {
 		Features: []models.Feature{{
 			UUID:   controllerAcFeatureUUID,
 			Type:   "controller",
-			Name:   "ac-beko",
+			Name:   "setpoint",
 			Spec:   models.Spec{Format: models.Float, Min: new(0.0), Max: new(100.0), Step: new(0.01)},
 			Enable: true,
 			Order:  1,

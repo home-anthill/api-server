@@ -14,7 +14,7 @@ var _ = Describe("using feature utils", func() {
 			controllerFeature := models.Feature{
 				UUID:   uuid.NewString(),
 				Type:   "controller",
-				Name:   "ac-beko",
+				Name:   "setpoint",
 				Enable: true,
 				Order:  1,
 				Unit:   "-",

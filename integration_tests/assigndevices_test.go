@@ -79,7 +79,7 @@ var _ = Describe("AssignDevices", func() {
 		Features: []models.Feature{{
 			UUID:   uuid.NewString(),
 			Type:   "controller",
-			Name:   "ac-beko",
+			Name:   "setpoint",
 			Enable: true,
 			Order:  1,
 			Unit:   "-",
