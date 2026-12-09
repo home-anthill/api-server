@@ -137,6 +137,10 @@ var _ = Describe("Notifications", func() {
 						Devices           []models.Device `json:"devices"`
 						Provider          string          `json:"provider"`
 						ProviderMessageID string          `json:"providerMessageId"`
+						TextAlarms        []struct {
+							DeviceUUID string   `json:"deviceUuid"`
+							Lines      []string `json:"lines"`
+						} `json:"textAlarms"`
 					} `json:"notifications"`
 				}
 				err = json.Unmarshal(recorder.Body.Bytes(), &response)
@@ -148,6 +152,9 @@ var _ = Describe("Notifications", func() {
 				Expect(response.Notifications[0].Devices[0].ID).To(Equal(deviceSensor.ID))
 				Expect(response.Notifications[0].Devices[0].UUID).To(Equal(deviceSensor.UUID))
 				Expect(response.Notifications[0].Devices[0].Features).To(Equal(deviceSensor.Features))
+				Expect(response.Notifications[0].TextAlarms).To(HaveLen(1))
+				Expect(response.Notifications[0].TextAlarms[0].DeviceUUID).To(Equal(deviceSensor.UUID))
+				Expect(response.Notifications[0].TextAlarms[0].Lines).To(Equal([]string{"Protocol: LG2", "", "    +3088 -9710"}))
 			})
 		})
 
@@ -305,13 +312,18 @@ var _ = Describe("Notifications", func() {
 				Expect(recorder.Code).To(Equal(http.StatusOK))
 				var response struct {
 					Notifications []struct {
-						Devices []models.Device `json:"devices"`
+						Devices    []models.Device `json:"devices"`
+						TextAlarms []struct {
+							DeviceUUID string   `json:"deviceUuid"`
+							Lines      []string `json:"lines"`
+						} `json:"textAlarms"`
 					} `json:"notifications"`
 				}
 				err = json.Unmarshal(recorder.Body.Bytes(), &response)
 				Expect(err).ShouldNot(HaveOccurred())
 				Expect(response.Notifications).To(HaveLen(1))
 				Expect(response.Notifications[0].Devices).To(BeEmpty())
+				Expect(response.Notifications[0].TextAlarms).To(BeEmpty())
 			})
 		})
 	})
@@ -320,7 +332,7 @@ var _ = Describe("Notifications", func() {
 func getNotificationsJSONResponse(sentAt time.Time, deviceUUID string, featureUUID string) string {
 	return `{"notifications":[{"id":"test-notification-a","sentAt":` +
 		fmt.Sprintf("%v", sentAt.UnixMilli()) +
-		`,"title":"home anthill","body":"Device is offline","deviceCount":1,"devices":[{"deviceUuid":"` + deviceUUID +
+		`,"title":"home anthill","body":"Alarm: text","deviceCount":1,"devices":[{"deviceUuid":"` + deviceUUID +
 		`","featureUuid":"` + featureUUID +
-		`","createdAt":1710000000001,"modifiedAt":1710000000002}],"provider":"fcm","providerMessageId":"projects/home-anthill/messages/message-a"}]}`
+		`","createdAt":1710000000001,"modifiedAt":1710000000002,"alarmType":"text","textLines":["Protocol: LG2","","    +3088 -9710"]}],"provider":"fcm","providerMessageId":"projects/home-anthill/messages/message-a"}]}`
 }

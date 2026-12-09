@@ -32,7 +32,17 @@ type OnlineNotification struct {
 }
 
 type OnlineNotificationDevice struct {
-	DeviceUUID string `json:"deviceUuid"`
+	DeviceUUID  string   `json:"deviceUuid"`
+	FeatureUUID string   `json:"featureUuid"`
+	CreatedAt   uint64   `json:"createdAt"`
+	TextLines   []string `json:"textLines"`
+}
+
+type NotificationTextAlarm struct {
+	DeviceUUID  string   `json:"deviceUuid"`
+	FeatureUUID string   `json:"featureUuid"`
+	CreatedAt   uint64   `json:"createdAt"`
+	Lines       []string `json:"lines"`
 }
 
 type NotificationsResponse struct {
@@ -40,14 +50,15 @@ type NotificationsResponse struct {
 }
 
 type Notification struct {
-	ID                string          `json:"id"`
-	SentAt            uint64          `json:"sentAt"`
-	Title             string          `json:"title"`
-	Body              string          `json:"body"`
-	DeviceCount       uint64          `json:"deviceCount"`
-	Devices           []models.Device `json:"devices"`
-	Provider          string          `json:"provider"`
-	ProviderMessageID string          `json:"providerMessageId"`
+	ID                string                  `json:"id"`
+	SentAt            uint64                  `json:"sentAt"`
+	Title             string                  `json:"title"`
+	Body              string                  `json:"body"`
+	DeviceCount       uint64                  `json:"deviceCount"`
+	Devices           []models.Device         `json:"devices"`
+	TextAlarms        []NotificationTextAlarm `json:"textAlarms,omitempty"`
+	Provider          string                  `json:"provider"`
+	ProviderMessageID string                  `json:"providerMessageId"`
 }
 
 // Notifications handles notification-history lookups via the external alarm-api service.
@@ -145,10 +156,19 @@ func (n *Notifications) enrichNotifications(c *gin.Context, profile models.Profi
 	}
 	for _, item := range onlineResponse.Notifications {
 		devices := make([]models.Device, 0, len(item.Devices))
+		var textAlarms []NotificationTextAlarm
 		for _, onlineDevice := range item.Devices {
 			device, ok := devicesByUUID[onlineDevice.DeviceUUID]
 			if ok {
 				devices = append(devices, device)
+				if len(onlineDevice.TextLines) > 0 {
+					textAlarms = append(textAlarms, NotificationTextAlarm{
+						DeviceUUID:  onlineDevice.DeviceUUID,
+						FeatureUUID: onlineDevice.FeatureUUID,
+						CreatedAt:   onlineDevice.CreatedAt,
+						Lines:       onlineDevice.TextLines,
+					})
+				}
 			}
 		}
 
@@ -159,6 +179,7 @@ func (n *Notifications) enrichNotifications(c *gin.Context, profile models.Profi
 			Body:              item.Body,
 			DeviceCount:       item.DeviceCount,
 			Devices:           devices,
+			TextAlarms:        textAlarms,
 			Provider:          item.Provider,
 			ProviderMessageID: item.ProviderMessageID,
 		})
