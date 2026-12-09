@@ -41,8 +41,6 @@ var _ = Describe("Online", func() {
 	var collHomes *mongo.Collection
 	var collDevices *mongo.Collection
 	var httpMockServer *httptest.Server
-	var oldHTTPOnlineServer string
-	var oldHTTPOnlinePort string
 	var onlineResponseStatus int
 	var onlineResponseBody string
 	var onlineBulkResponseStatus int
@@ -148,12 +146,8 @@ var _ = Describe("Online", func() {
 
 		host, port, err := net.SplitHostPort(httpListener.Addr().String())
 		Expect(err).ShouldNot(HaveOccurred())
-		oldHTTPOnlineServer = os.Getenv("HTTP_ALARM_SERVER")
-		oldHTTPOnlinePort = os.Getenv("HTTP_ALARM_PORT")
-		err = os.Setenv("HTTP_ALARM_SERVER", "http://"+host)
-		Expect(err).ShouldNot(HaveOccurred())
-		err = os.Setenv("HTTP_ALARM_PORT", port)
-		Expect(err).ShouldNot(HaveOccurred())
+		GinkgoT().Setenv("HTTP_ALARM_SERVER", "http://"+host)
+		GinkgoT().Setenv("HTTP_ALARM_PORT", port)
 
 		logger, router, client = initialization.MustStart()
 		ctx = context.Background()
@@ -184,10 +178,6 @@ var _ = Describe("Online", func() {
 		if ctx != nil {
 			testuutils.DropAllCollections(ctx, collProfiles, collHomes, collDevices)
 		}
-		err := os.Setenv("HTTP_ALARM_SERVER", oldHTTPOnlineServer)
-		Expect(err).ShouldNot(HaveOccurred())
-		err = os.Setenv("HTTP_ALARM_PORT", oldHTTPOnlinePort)
-		Expect(err).ShouldNot(HaveOccurred())
 	})
 
 	Context("calling online api GET", func() {
